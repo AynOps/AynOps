@@ -377,8 +377,10 @@ def _has_valid_rua(value: str) -> bool:
     True if at least one comma-separated entry is a syntactically valid
     reporting URI, optionally followed by the obsolete "!<size>[k|m|g|t]"
     suffix. The whole entry must match, so "mailto:a@b.co!" is not valid.
+    Only SP and HTAB are stripped around an entry (RFC 9989 §4.8 WSP);
+    any other whitespace character makes the entry invalid.
     """
-    return any(_RUA_URI.fullmatch(uri.strip()) for uri in value.split(","))
+    return any(_RUA_URI.fullmatch(uri.strip(" \t")) for uri in value.split(","))
 
 
 def _check_dmarc(domain: str, recommendations: list[str]) -> dict[str, Any]:
