@@ -1,3 +1,5 @@
+import ipaddress
+import string
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -677,6 +679,7 @@ class TestEmailSecurityScanner(unittest.TestCase):
         for rec in (
             "v=DMARC1; p=invalid; sp=reject",
             "v=DMARC1; p=invalid; sp=reject; rua=not-a-uri",
+            "v=DMARC1; p=invalid; sp=reject; rua=mailto:<a@example.com>",
         ):
             with self.subTest(record=rec):
                 with patch(
@@ -724,6 +727,132 @@ class TestEmailSecurityScanner(unittest.TestCase):
         self.assertFalse(_has_valid_rua("mailto:dmarc@example.com!10x"))
         self.assertFalse(_has_valid_rua("not-a-uri"))
         self.assertFalse(_has_valid_rua(""))
+
+    def test_has_valid_rua_requires_uri_syntax(self):
+        """Each entry must be an RFC 3986 URI with "," and "!" percent-encoded."""
+        unreserved = string.ascii_letters + string.digits + "-._~"
+        sub_delims = "$&'()*+;="  # "!" and "," must be percent-encoded
+        pchar = unreserved + sub_delims + ":@"
+        # Each template puts one character inside one URI component; "/", "?"
+        # and "#" may also end the component and start a later one.
+        allowed = {
+            "mailto:a{}@example.com": pchar + "/?#",  # path segment
+            "https://a{}b@example.com/r": unreserved + sub_delims + ":/?#",  # userinfo
+            "https://u@ex{}ample.com/r": unreserved + sub_delims + "/?#",  # reg-name
+            "https://u@example.com:8{}/r": string.digits + "/?#",  # port
+            "mailto:a@example.com?x{}y": pchar + "/?#",  # query
+            "mailto:a@example.com#x{}y": pchar + "/?",  # fragment
+            "https://[v7.a{}b]/r": unreserved + sub_delims + ":",  # IPvFuture
+        }
+        # "," is the list separator, so "mailto:a," alone would be a valid entry.
+        chars = [chr(i) for i in range(0x80) if chr(i) != ","] + ["\u00e9"]
+        wrong = [
+            template.format(c)
+            for template, ok in allowed.items()
+            for c in chars
+            if _has_valid_rua(template.format(c)) != (c in ok)
+        ]
+        self.assertEqual(wrong, [])
+        wrong = [
+            c + d
+            for c in string.printable
+            for d in string.printable
+            if _has_valid_rua(f"mailto:a%{c}{d}@example.com")
+            != (c in string.hexdigits and d in string.hexdigits)
+        ]
+        self.assertEqual(wrong, [])
+        for rua in (
+            "mailto:<a@example.com>",
+            "mailto:<a@example.com>!10m",
+            'mailto:a"b@example.com',
+            "https://ex{am}ple.com/r",
+            "mailto:%zz@example.com",
+            "mailto:a%2@example.com",
+            "mailto:a@example.com%",
+            "mailto:<a@example.com>, https://ex{am}ple.com/r",
+            "https://ex[am]ple.com/r",
+            "https://example.com:http/r",
+            "mailto:a@example.com#x#y",
+            "mailto:a@example.com?x#y#z",
+            "http://a@b@c/r",
+            "https://example.com/r#f[x]",
+            "mailto:a@b.co]",
+            "https://[2001:db8:::1]/r",
+            "https://[1:2:3:4:5:6:7:8:9]/r",
+            "https://[192.0.2.1]/r",
+            "https://[::ffff:192.0.2.256]/r",
+            "mailto:",
+            "mailto:!10m",
+            "mailto:a@example.com!10mk",
+            "https://[v1.]/r",
+            "1x:a@example.com",
+            "mailto:a@example.com!10m!20m",
+        ):
+            with self.subTest(rua=rua):
+                self.assertFalse(_has_valid_rua(rua))
+        for rua in (
+            "mailto:dmarc+rua@example.com",
+            "mailto:a%2Cb@example.com",
+            "mailto:a%2cb%21c@example.com!10m",
+            "mailto:a@example.com?subject=DMARC%20report",
+            "mailto:a@example.com!10M",
+            "mailto:a@example.com!1t",
+            "x-a+b.c:foo@example.com",
+            "https://example.com/r?x=1&y=2",
+            "https://u@example.com:8443/r",
+            "https://[2001:db8::1]/r?x=1#f",
+            "https://[::ffff:192.0.2.1]/r",
+            "https://[v7.a:b]/r",
+            "https://[V1.x]/r",
+            "https://[vF.x]/r",
+            "x:/p",
+            "x:/",
+            "https://a/b/c",
+            "https://example.com/",
+            "https://a:/r",
+            "https://u:p@x/r",
+            "x:a?b/c",
+            "x:a#b?c",
+            "x:///r",
+            "mailto:?to=dmarc@example.com",
+            "mailto:?to=dmarc@example.com!10m",
+            "x:?q#f",
+            "x:#f",
+            "mailto:a@example.com , \tmailto:b@example.com",
+            "mailto:<a@example.com>, mailto:b@example.com",
+        ):
+            with self.subTest(rua=rua):
+                self.assertTrue(_has_valid_rua(rua))
+
+    def test_has_valid_rua_ipv6_host_matches_ipaddress(self):
+        """An IPv6 host is valid exactly when the stdlib parses it."""
+
+        def is_ipv6(text):
+            try:
+                ipaddress.IPv6Address(text)
+            except ValueError:
+                return False
+            return True
+
+        candidates = []
+        # Up to 9 groups on each side of "::" (or none), with an optional IPv4
+        # tail that is valid, has a leading-zero octet, or has 3 or 2 octets.
+        for tail in ("", "192.0.2.1", "255.249.0.1", "192.0.2.01", "192.0.2", "192.0"):
+            for left in range(10):
+                for right in range(10):
+                    head = ["AbCe"] * left
+                    rest = ["1"] * right + ([tail] if tail else [])
+                    candidates.append(":".join(head) + "::" + ":".join(rest))
+                candidates.append(":".join(["AbCe"] * left + ([tail] if tail else [])))
+        # One group of each width from empty to five hex digits.
+        for group in ("", "f", "ff", "fff", "ffff", "fffff"):
+            candidates += [f"{group}::1", f"1::{group}", f"1:2:3:4:5:6:7:{group}"]
+        wrong = [
+            text
+            for text in candidates
+            if _has_valid_rua(f"https://[{text}]/r") != is_ipv6(text)
+        ]
+        self.assertEqual(wrong, [])
 
     def test_dmarc_direct_invalid_sp_is_reported_invalid(self):
         """An invalid sp= is rejected on a domain's own record too."""
