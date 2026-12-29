@@ -369,7 +369,45 @@ def _organizational_domain(domain: str) -> str | None:
     return f"{parts.domain}.{parts.suffix}"
 
 
-_RUA_URI = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:[^\s!]+(?:![0-9]+[kKmMgGtT]?)?")
+# RFC 3986 Appendix A URI grammar. RFC 9989 §4.8 requires "," and "!"
+# percent-encoded, so both are left out of the sub-delims below.
+_URI_PCT = r"%[0-9A-Fa-f]{2}"
+# unreserved / sub-delims, as the body of a character class
+_URI_UNRESERVED_SUB = r"A-Za-z0-9\-._~$&'()*+;="
+# unreserved / pct-encoded / sub-delims (the reg-name character)
+_URI_CHAR = rf"(?:[{_URI_UNRESERVED_SUB}]|{_URI_PCT})"
+_URI_PCHAR = rf"(?:{_URI_CHAR}|[:@])"
+_URI_SEGMENTS = rf"(?:/{_URI_PCHAR}*)*"
+_URI_H16 = r"[0-9A-Fa-f]{1,4}"
+_URI_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+_URI_LS32 = rf"(?:{_URI_H16}:{_URI_H16}|{_URI_OCTET}(?:\.{_URI_OCTET}){{3}})"
+_URI_IPV6 = "|".join(
+    (
+        rf"(?:{_URI_H16}:){{6}}{_URI_LS32}",
+        rf"::(?:{_URI_H16}:){{5}}{_URI_LS32}",
+        rf"(?:{_URI_H16})?::(?:{_URI_H16}:){{4}}{_URI_LS32}",
+        rf"(?:(?:{_URI_H16}:){{0,1}}{_URI_H16})?::(?:{_URI_H16}:){{3}}{_URI_LS32}",
+        rf"(?:(?:{_URI_H16}:){{0,2}}{_URI_H16})?::(?:{_URI_H16}:){{2}}{_URI_LS32}",
+        rf"(?:(?:{_URI_H16}:){{0,3}}{_URI_H16})?::{_URI_H16}:{_URI_LS32}",
+        rf"(?:(?:{_URI_H16}:){{0,4}}{_URI_H16})?::{_URI_LS32}",
+        rf"(?:(?:{_URI_H16}:){{0,5}}{_URI_H16})?::{_URI_H16}",
+        rf"(?:(?:{_URI_H16}:){{0,6}}{_URI_H16})?::",
+    )
+)
+_URI_HOST = (
+    rf"(?:\[(?:{_URI_IPV6}|[vV][0-9A-Fa-f]+\.[{_URI_UNRESERVED_SUB}:]+)\]"
+    rf"|{_URI_CHAR}*)"
+)
+_URI_AUTHORITY = rf"(?:(?:{_URI_CHAR}|:)*@)?{_URI_HOST}(?::[0-9]*)?"
+# path-empty counts only before a query or fragment: a bare scheme such as
+# "mailto:" or "mailto:!10m" names no destination.
+_RUA_URI = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.\-]*:"
+    rf"(?://{_URI_AUTHORITY}{_URI_SEGMENTS}|/(?:{_URI_PCHAR}+{_URI_SEGMENTS})?"
+    rf"|{_URI_PCHAR}+{_URI_SEGMENTS}|(?=[?#]))"
+    rf"(?:\?(?:{_URI_PCHAR}|[/?])*)?(?:#(?:{_URI_PCHAR}|[/?])*)?"
+    r"(?:![0-9]+[kKmMgGtT]?)?"
+)
 
 
 def _has_valid_rua(value: str) -> bool:
